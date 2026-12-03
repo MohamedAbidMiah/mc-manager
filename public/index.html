@@ -6,86 +6,302 @@
     <title>Apathy Server Manager</title>
     <script src="https://cdn.tailwindcss.com"></script>
   </head>
-  <body
-    class="bg-gray-900 text-gray-100 min-h-screen flex flex-col items-center justify-center p-6"
-  >
+  <body class="bg-gray-900 text-gray-100 min-h-screen p-4 md:p-6">
     <div
-      class="w-full max-w-lg bg-gray-800 rounded-xl shadow-2xl p-8 border border-gray-700"
+      class="w-full max-w-4xl mx-auto bg-gray-800 rounded-xl shadow-2xl p-6 md:p-8 border border-gray-700"
     >
       <h1 class="text-2xl font-bold mb-6 text-center text-green-400">
         Apathy Server Manager
       </h1>
 
-      <!-- Server Selector -->
-      <div class="mb-6">
-        <label class="block text-sm font-medium text-gray-300 mb-2"
-          >Select Server:</label
-        >
-        <select
-          id="serverSelect"
-          class="w-full bg-gray-900 border border-gray-700 rounded-lg p-2.5 text-gray-100 focus:ring-green-500 focus:border-green-500"
-        >
-          <option value="">Loading servers...</option>
-        </select>
-      </div>
-
-      <!-- Server Controls -->
-      <div class="flex gap-4 mb-6">
-        <button
-          onclick="controlContainer('start')"
-          class="flex-1 bg-green-600 hover:bg-green-500 text-white font-medium py-2 px-4 rounded-lg transition duration-200"
-        >
-          Start Server
-        </button>
-        <button
-          onclick="controlContainer('stop')"
-          class="flex-1 bg-red-600 hover:bg-red-500 text-white font-medium py-2 px-4 rounded-lg transition duration-200"
-        >
-          Stop Server
-        </button>
-      </div>
-
-      <!-- Download Section -->
-      <div class="mb-6 p-4 bg-gray-900 rounded-lg border border-gray-700">
-        <h2 class="text-lg font-semibold mb-2 text-gray-200">Download World</h2>
-        <button
-          onclick="downloadWorld()"
-          class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-medium py-2 px-4 rounded-lg transition duration-200"
-        >
-          Download Selected World (.zip)
-        </button>
-      </div>
-
-      <!-- Upload Section -->
-      <div class="p-4 bg-gray-900 rounded-lg border border-gray-700">
-        <h2 class="text-lg font-semibold mb-2 text-gray-200">
-          Upload & Replace World
-        </h2>
-        <form id="uploadForm" onsubmit="uploadWorld(event)" class="space-y-4">
-          <input
-            type="file"
-            id="worldFile"
-            accept=".zip"
-            required
-            class="block w-full text-sm text-gray-400 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-500 cursor-pointer"
-          />
-          <button
-            type="submit"
-            class="w-full bg-blue-600 hover:bg-blue-500 text-white font-medium py-2 px-4 rounded-lg transition duration-200"
+      <!-- Server Selector + Controls -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+        <div class="md:col-span-1">
+          <label class="block text-sm font-medium text-gray-300 mb-2"
+            >Select Server:</label
           >
-            Upload, Restart & Replace
+          <select
+            id="serverSelect"
+            class="w-full bg-gray-900 border border-gray-700 rounded-lg p-2.5 text-gray-100 focus:ring-green-500 focus:border-green-500"
+          >
+            <option value="">Loading servers...</option>
+          </select>
+        </div>
+        <div class="md:col-span-2 flex gap-4 items-end">
+          <button
+            id="startBtn"
+            class="flex-1 bg-green-600 hover:bg-green-500 text-white font-medium py-2.5 px-4 rounded-lg transition duration-200"
+          >
+            Start Server
           </button>
-        </form>
+          <button
+            id="stopBtn"
+            class="flex-1 bg-red-600 hover:bg-red-500 text-white font-medium py-2.5 px-4 rounded-lg transition duration-200"
+          >
+            Stop Server
+          </button>
+        </div>
       </div>
 
-      <p id="statusMsg" class="mt-4 text-center text-sm text-yellow-400"></p>
+      <p
+        id="statusMsg"
+        class="mb-4 text-center text-sm text-yellow-400 min-h-5"
+      ></p>
+
+      <!-- Tabs -->
+      <div class="flex border-b border-gray-700 mb-6">
+        <button
+          data-tab="world"
+          class="tab-btn px-4 py-2 text-sm font-medium border-b-2"
+        >
+          World
+        </button>
+        <button
+          data-tab="logs"
+          class="tab-btn px-4 py-2 text-sm font-medium border-b-2"
+        >
+          Logs
+        </button>
+        <button
+          data-tab="scripts"
+          class="tab-btn px-4 py-2 text-sm font-medium border-b-2"
+        >
+          Denizen Scripts
+        </button>
+      </div>
+
+      <!-- ============ WORLD TAB ============ -->
+      <div id="tab-world" class="space-y-6">
+        <!-- Download Section -->
+        <div class="p-4 bg-gray-900 rounded-lg border border-gray-700">
+          <h2 class="text-lg font-semibold mb-2 text-gray-200">
+            Download World
+          </h2>
+          <button
+            id="downloadBtn"
+            class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-medium py-2 px-4 rounded-lg transition duration-200"
+          >
+            Download Selected World (.zip)
+          </button>
+          <div id="dlProgress" class="hidden mt-3">
+            <div class="flex justify-between text-xs text-gray-400 mb-1">
+              <span id="dlLabel"></span><span id="dlPct"></span>
+            </div>
+            <div class="w-full h-3 bg-gray-700 rounded-full overflow-hidden">
+              <div
+                id="dlBar"
+                class="h-full bg-emerald-500"
+                style="width: 0%"
+              ></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Upload Section -->
+        <div class="p-4 bg-gray-900 rounded-lg border border-gray-700">
+          <h2 class="text-lg font-semibold mb-2 text-gray-200">
+            Upload &amp; Replace World
+          </h2>
+          <form id="uploadForm" class="space-y-4">
+            <input
+              type="file"
+              id="worldFile"
+              accept=".zip"
+              required
+              class="block w-full text-sm text-gray-400 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-500 cursor-pointer"
+            />
+            <button
+              id="uploadBtn"
+              type="submit"
+              class="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium py-2 px-4 rounded-lg transition duration-200"
+            >
+              Upload, Restart &amp; Replace
+            </button>
+          </form>
+          <div id="upProgress" class="hidden mt-3">
+            <div class="flex justify-between text-xs text-gray-400 mb-1">
+              <span id="upLabel"></span><span id="upPct"></span>
+            </div>
+            <div class="w-full h-3 bg-gray-700 rounded-full overflow-hidden">
+              <div
+                id="upBar"
+                class="h-full bg-blue-500"
+                style="width: 0%"
+              ></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============ LOGS TAB ============ -->
+      <div id="tab-logs" class="hidden">
+        <div class="flex flex-wrap items-center gap-3 mb-3 text-sm">
+          <div
+            class="inline-flex rounded-lg overflow-hidden border border-gray-700"
+          >
+            <button id="viewSimple" class="px-3 py-1.5">Simple</button>
+            <button id="viewRaw" class="px-3 py-1.5">Raw</button>
+          </div>
+          <input
+            id="logSearch"
+            type="text"
+            placeholder="Filter…"
+            class="flex-1 min-w-32 bg-gray-900 border border-gray-700 rounded-lg px-3 py-1.5 text-gray-100"
+          />
+          <label class="flex items-center gap-2 text-gray-300">
+            <input id="autoScroll" type="checkbox" checked /> Auto-scroll
+          </label>
+          <button
+            id="logClear"
+            class="px-3 py-1.5 rounded-lg bg-gray-700 hover:bg-gray-600"
+          >
+            Clear
+          </button>
+          <button
+            id="logReconnect"
+            class="px-3 py-1.5 rounded-lg bg-gray-700 hover:bg-gray-600"
+          >
+            Reconnect
+          </button>
+        </div>
+        <div id="logStatus" class="text-xs text-gray-400 mb-2"></div>
+        <div
+          id="logBox"
+          class="h-96 overflow-y-auto bg-black rounded-lg p-3 font-mono text-xs leading-relaxed border border-gray-700"
+        ></div>
+        <p class="text-xs text-gray-500 mt-2">
+          Simple view shows joins/leaves, chat, start/stop events, warnings and
+          errors. Raw shows everything the server prints.
+        </p>
+      </div>
+
+      <!-- ============ SCRIPTS TAB ============ -->
+      <div id="tab-scripts" class="hidden">
+        <p id="scriptsNotice" class="hidden mb-3 text-sm text-yellow-400"></p>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="md:col-span-1">
+            <div class="flex gap-2 mb-2">
+              <button
+                id="newScriptBtn"
+                class="flex-1 bg-green-600 hover:bg-green-500 text-sm py-1.5 px-3 rounded-lg"
+              >
+                New script
+              </button>
+              <button
+                id="refreshScriptsBtn"
+                class="bg-gray-700 hover:bg-gray-600 text-sm py-1.5 px-3 rounded-lg"
+              >
+                Refresh
+              </button>
+            </div>
+            <div
+              id="scriptList"
+              class="h-96 overflow-y-auto bg-gray-900 border border-gray-700 rounded-lg p-1 text-sm"
+            ></div>
+          </div>
+          <div class="md:col-span-2">
+            <div class="flex items-center justify-between mb-2 gap-2">
+              <div
+                id="editorName"
+                class="text-sm font-mono text-gray-300 truncate"
+              >
+                No script open
+              </div>
+              <div class="flex gap-2 shrink-0">
+                <button
+                  id="saveScriptBtn"
+                  disabled
+                  class="bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-sm py-1.5 px-3 rounded-lg"
+                >
+                  Save
+                </button>
+                <button
+                  id="deleteScriptBtn"
+                  disabled
+                  class="bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed text-sm py-1.5 px-3 rounded-lg"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+            <textarea
+              id="scriptEditor"
+              disabled
+              spellcheck="false"
+              wrap="off"
+              class="w-full h-96 bg-gray-900 border border-gray-700 rounded-lg p-3 font-mono text-xs text-gray-100 resize-y"
+              style="tab-size: 4"
+            ></textarea>
+            <p class="text-xs text-gray-500 mt-2">
+              Ctrl+S saves. Tab inserts 4 spaces. After saving, reload scripts
+              in-game or in the console with
+              <span class="font-mono">ex reload</span>.
+            </p>
+          </div>
+        </div>
+      </div>
     </div>
 
     <script>
+      const $ = (id) => document.getElementById(id);
+      const currentServer = () => $("serverSelect").value;
+      const setStatus = (text) => ($("statusMsg").textContent = text);
+
+      async function api(url, opts) {
+        const res = await fetch(url, opts);
+        const text = await res.text();
+        if (!res.ok) throw new Error(text || res.statusText);
+        return text;
+      }
+      const apiJson = async (url, opts) => JSON.parse(await api(url, opts));
+
+      function makeId() {
+        return (
+          Math.random().toString(36).slice(2) +
+          Date.now().toString(36) +
+          Math.random().toString(36).slice(2)
+        );
+      }
+
+      function fmtBytes(n) {
+        const units = ["B", "KB", "MB", "GB", "TB"];
+        let i = 0;
+        while (n >= 1024 && i < units.length - 1) {
+          n /= 1024;
+          i++;
+        }
+        return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+      }
+
+      /* ---------------- Tabs ---------------- */
+      let activeTab = "world";
+      function showTab(name) {
+        if (name !== "scripts" && !confirmDiscard()) return;
+        activeTab = name;
+        for (const t of ["world", "logs", "scripts"]) {
+          $("tab-" + t).classList.toggle("hidden", t !== name);
+        }
+        document.querySelectorAll(".tab-btn").forEach((b) => {
+          const on = b.dataset.tab === name;
+          b.classList.toggle("border-green-400", on);
+          b.classList.toggle("text-green-400", on);
+          b.classList.toggle("border-transparent", !on);
+          b.classList.toggle("text-gray-400", !on);
+        });
+        if (name === "logs") connectLogs();
+        else disconnectLogs();
+        if (name === "scripts") loadScripts();
+      }
+      document
+        .querySelectorAll(".tab-btn")
+        .forEach((b) =>
+          b.addEventListener("click", () => showTab(b.dataset.tab)),
+        );
+
+      /* ---------------- Servers ---------------- */
       async function loadServers() {
-        const res = await fetch("/api/servers");
-        const servers = await res.json();
-        const select = document.getElementById("serverSelect");
+        const servers = await apiJson("/api/servers");
+        const select = $("serverSelect");
         select.innerHTML = "";
         servers.forEach((srv) => {
           const opt = document.createElement("option");
@@ -93,51 +309,637 @@
           opt.textContent = srv;
           select.appendChild(opt);
         });
+        onServerChanged();
       }
 
-      function downloadWorld() {
-        const server = document.getElementById("serverSelect").value;
-        if (!server) return alert("Select a server first!");
-        window.location.href = `/api/download/${server}`;
+      function onServerChanged() {
+        resetEditor();
+        if (activeTab === "logs") connectLogs();
+        if (activeTab === "scripts") loadScripts();
       }
-
-      async function uploadWorld(e) {
-        e.preventDefault();
-        const server = document.getElementById("serverSelect").value;
-        const fileInput = document.getElementById("worldFile");
-        const msg = document.getElementById("statusMsg");
-
-        if (!server || !fileInput.files[0])
-          return alert("Select a server and a file!");
-
-        const formData = new FormData();
-        formData.append("world", fileInput.files[0]);
-
-        msg.textContent = "Uploading and restarting server... Please wait.";
-
-        const res = await fetch(`/api/upload/${server}`, {
-          method: "POST",
-          body: formData,
-        });
-
-        const text = await res.text();
-        msg.textContent = text;
-      }
+      $("serverSelect").addEventListener("change", () => {
+        if (!confirmDiscard()) return;
+        dirty = false;
+        onServerChanged();
+      });
 
       async function controlContainer(action) {
-        const server = document.getElementById("serverSelect").value;
-        const msg = document.getElementById("statusMsg");
+        const server = currentServer();
         if (!server) return alert("Select a server first!");
+        setStatus(`Attempting to ${action} server...`);
+        try {
+          setStatus(
+            await api(
+              `/api/container/${encodeURIComponent(server)}/${action}`,
+              {
+                method: "POST",
+              },
+            ),
+          );
+          if (action === "start" && activeTab === "logs")
+            setTimeout(connectLogs, 1500);
+        } catch (err) {
+          setStatus(err.message);
+        }
+      }
+      $("startBtn").addEventListener("click", () => controlContainer("start"));
+      $("stopBtn").addEventListener("click", () => controlContainer("stop"));
 
-        msg.textContent = `Attempting to ${action} server...`;
-        const res = await fetch(`/api/container/${server}/${action}`, {
-          method: "POST",
-        });
-        const text = await res.text();
-        msg.textContent = text;
+      /* ---------------- Progress bars ---------------- */
+      const BAR_COLOR = { dl: "bg-emerald-500", up: "bg-blue-500" };
+      function setBar(prefix, { label = "", pct = null, error = false } = {}) {
+        $(prefix + "Progress").classList.remove("hidden");
+        $(prefix + "Label").textContent = label;
+        $(prefix + "Pct").textContent =
+          pct == null ? "" : `${Math.floor(pct)}%`;
+        const bar = $(prefix + "Bar");
+        const color = error ? "bg-red-500" : BAR_COLOR[prefix];
+        const pulse = pct == null && !error ? " animate-pulse" : "";
+        bar.className = `h-full transition-all duration-200 ${color}${pulse}`;
+        bar.style.width = `${pct == null ? 100 : Math.min(100, pct)}%`;
       }
 
-      loadServers();
+      // Polls /api/progress/:id and draws the server's own status on a bar.
+      // Returns { stop() }.
+      function pollJob(id, prefix, { showTotal, onDone }) {
+        let stopped = false;
+        let unknownCount = 0;
+        let last = { t: Date.now(), bytes: 0 };
+        let speed = 0;
+
+        const tick = async () => {
+          if (stopped) return;
+          let job;
+          try {
+            job = await apiJson(`/api/progress/${id}`);
+          } catch {
+            return setTimeout(tick, 1000);
+          }
+
+          if (job.stage === "unknown") {
+            unknownCount++;
+            setBar(prefix, {
+              label:
+                prefix === "dl"
+                  ? "Waiting for the download to start…"
+                  : "Server is processing…",
+            });
+            if (prefix === "dl" && unknownCount > 120) {
+              setBar(prefix, { label: "Download didn't start.", error: true });
+              return;
+            }
+            return setTimeout(tick, 500);
+          }
+
+          if (job.done) {
+            stopped = true;
+            if (job.error)
+              setBar(prefix, { label: job.error, pct: 100, error: true });
+            else setBar(prefix, { label: job.label, pct: 100 });
+            if (onDone) onDone(job);
+            return;
+          }
+
+          // speed (smoothed)
+          const now = Date.now();
+          const dt = (now - last.t) / 1000;
+          if (dt > 0 && job.current >= last.bytes) {
+            const inst = (job.current - last.bytes) / dt;
+            speed = speed ? speed * 0.6 + inst * 0.4 : inst;
+          }
+          last = { t: now, bytes: job.current };
+
+          let label = job.label;
+          let pct = null;
+          if (job.total > 0) {
+            pct = Math.min(99, (job.current / job.total) * 100);
+            label += showTotal
+              ? ` ${fmtBytes(job.current)} / ${fmtBytes(job.total)}`
+              : ` ${fmtBytes(job.current)}`;
+            if (speed > 0) label += ` (${fmtBytes(speed)}/s)`;
+          } else if (job.current > 0) {
+            label += ` ${fmtBytes(job.current)}`;
+          }
+          setBar(prefix, { label, pct });
+          setTimeout(tick, 500);
+        };
+        tick();
+        return { stop: () => (stopped = true) };
+      }
+
+      /* ---------------- Download ---------------- */
+      function downloadWorld() {
+        const server = currentServer();
+        if (!server) return alert("Select a server first!");
+        const id = makeId();
+        setBar("dl", { label: "Preparing download…" });
+
+        // Native browser download (handles any size without using memory);
+        // the server reports progress and we poll it.
+        const a = document.createElement("a");
+        a.href = `/api/download/${encodeURIComponent(server)}?id=${id}`;
+        a.download = "";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+
+        pollJob(id, "dl", { showTotal: false });
+      }
+      $("downloadBtn").addEventListener("click", downloadWorld);
+
+      /* ---------------- Upload ---------------- */
+      function uploadWorld(e) {
+        e.preventDefault();
+        const server = currentServer();
+        const file = $("worldFile").files[0];
+        if (!server || !file) return alert("Select a server and a file!");
+
+        const id = makeId();
+        const fd = new FormData();
+        fd.append("world", file);
+
+        const btn = $("uploadBtn");
+        btn.disabled = true;
+        setBar("up", { label: "Starting upload…", pct: 0 });
+
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", `/api/upload/${encodeURIComponent(server)}?id=${id}`);
+
+        let poller = null;
+        let uploadSent = false;
+        let finished = false;
+        let last = { t: Date.now(), bytes: 0 };
+        let speed = 0;
+
+        const finish = (ok, text) => {
+          if (finished) return;
+          finished = true;
+          if (poller) poller.stop();
+          btn.disabled = false;
+          setBar("up", { label: ok ? "Done" : "Failed", pct: 100, error: !ok });
+          setStatus(text);
+          if (ok && activeTab === "logs") setTimeout(connectLogs, 2000);
+        };
+
+        xhr.upload.onprogress = (ev) => {
+          if (!ev.lengthComputable) return;
+          const now = Date.now();
+          const dt = (now - last.t) / 1000;
+          if (dt >= 0.5) {
+            const inst = (ev.loaded - last.bytes) / dt;
+            speed = speed ? speed * 0.6 + inst * 0.4 : inst;
+            last = { t: now, bytes: ev.loaded };
+          }
+          setBar("up", {
+            label: `Uploading… ${fmtBytes(ev.loaded)} / ${fmtBytes(ev.total)}${speed ? ` (${fmtBytes(speed)}/s)` : ""}`,
+            pct: Math.min(99, (ev.loaded / ev.total) * 100),
+          });
+        };
+
+        // upload finished -> the server now stops, extracts and restarts
+        xhr.upload.onload = () => {
+          uploadSent = true;
+          setBar("up", { label: "Upload finished. Server is working on it…" });
+          poller = pollJob(id, "up", {
+            showTotal: true,
+            onDone: (job) =>
+              finish(
+                !job.error,
+                job.error ||
+                  `World uploaded and server ${server} restarted successfully!`,
+              ),
+          });
+        };
+
+        xhr.onload = () => {
+          const ok = xhr.status >= 200 && xhr.status < 300;
+          finish(
+            ok,
+            xhr.responseText || (ok ? "Done." : `Failed (${xhr.status}).`),
+          );
+        };
+        xhr.onerror = () => {
+          if (uploadSent) {
+            // connection to the reply dropped (e.g. proxy timeout) but the server
+            // may still be working: keep following its progress.
+            setBar("up", {
+              label: "Lost the server's reply, still tracking progress…",
+            });
+            return;
+          }
+          finish(false, "Upload failed: network error.");
+        };
+        xhr.onabort = () => finish(false, "Upload cancelled.");
+
+        xhr.send(fd);
+      }
+      $("uploadForm").addEventListener("submit", uploadWorld);
+
+      /* ---------------- Logs ---------------- */
+      const MAX_LOG = 3000;
+      let logSource = null;
+      let logLines = [];
+      let prevBase = null; // last warn/error kind, used for stack-trace continuation lines
+      let logMode = "simple";
+
+      const LEVEL_RES = [
+        /^\[(\d{2}:\d{2}:\d{2}) (INFO|WARN|ERROR|FATAL|DEBUG)\]: ?(.*)$/,
+        /^\[(\d{2}:\d{2}:\d{2})\] \[[^\]]*?\/(INFO|WARN|ERROR|FATAL|DEBUG)\](?: \[[^\]]*\])?: ?(.*)$/,
+      ];
+      const KIND_STYLE = {
+        join: "text-green-400",
+        leave: "text-gray-400",
+        chat: "text-sky-300",
+        ready: "text-emerald-400 font-semibold",
+        info: "text-gray-300",
+        warn: "text-yellow-300",
+        error: "text-red-400",
+      };
+      const KIND_ICON = {
+        join: "+ ",
+        leave: "- ",
+        chat: "> ",
+        ready: "OK ",
+        info: "… ",
+        warn: "! ",
+        error: "X ",
+      };
+
+      function classify(raw) {
+        let time = null;
+        let level = null;
+        let msg = raw;
+        for (const re of LEVEL_RES) {
+          const m = raw.match(re);
+          if (m) {
+            time = m[1];
+            level = m[2];
+            msg = m[3];
+            break;
+          }
+        }
+        msg = msg.replace(/^\[Not Secure\] /, "");
+
+        let kind = null;
+        let text = msg;
+        let cont = false;
+        let m;
+
+        if (level === null) {
+          // lines without a level (stack traces, etc.) belong to the previous warn/error
+          if (prevBase) {
+            kind = prevBase;
+            text = raw;
+            cont = true;
+          }
+        } else {
+          if ((m = msg.match(/^(\S{1,32}) joined the game$/))) {
+            kind = "join";
+            text = `${m[1]} joined the game`;
+          } else if ((m = msg.match(/^(\S{1,32}) left the game$/))) {
+            kind = "leave";
+            text = `${m[1]} left the game`;
+          } else if ((m = msg.match(/^<([^>]{1,32})> (.*)$/))) {
+            kind = "chat";
+            text = `${m[1]}: ${m[2]}`;
+          } else if ((m = msg.match(/^Done \(([\d.,]+)s\)!/))) {
+            kind = "ready";
+            text = `Server is ready (started in ${m[1]}s)`;
+          } else if (/^Starting minecraft server version/i.test(msg)) {
+            kind = "info";
+            text = "Server is starting…";
+          } else if (/^Stopping (the )?server/i.test(msg)) {
+            kind = "info";
+            text = "Server is stopping…";
+          } else if (level === "ERROR" || level === "FATAL") {
+            kind = "error";
+          } else if (level === "WARN") {
+            kind = "warn";
+          }
+          prevBase = kind === "warn" || kind === "error" ? kind : null;
+        }
+        return { raw, time, level, kind, text, cont };
+      }
+
+      function passes(entry) {
+        if (logMode === "simple" && !entry.kind) return false;
+        const q = $("logSearch").value.trim().toLowerCase();
+        return !q || entry.raw.toLowerCase().includes(q);
+      }
+
+      function buildLine(entry) {
+        const div = document.createElement("div");
+        div.className = "whitespace-pre-wrap break-words";
+        if (logMode === "simple") {
+          div.className += ` ${KIND_STYLE[entry.kind]}${entry.cont ? " opacity-70 pl-4" : ""}`;
+          const prefix = entry.cont
+            ? ""
+            : (entry.time ? `${entry.time}  ` : "") + KIND_ICON[entry.kind];
+          div.textContent = prefix + entry.text; // textContent: player chat can't inject HTML
+        } else {
+          const lvl = entry.level;
+          div.className +=
+            lvl === "ERROR" || lvl === "FATAL"
+              ? " text-red-400"
+              : lvl === "WARN"
+                ? " text-yellow-300"
+                : " text-gray-300";
+          div.textContent = entry.raw;
+        }
+        return div;
+      }
+
+      function renderLogs() {
+        const box = $("logBox");
+        box.textContent = "";
+        const frag = document.createDocumentFragment();
+        for (const entry of logLines)
+          if (passes(entry)) frag.appendChild(buildLine(entry));
+        box.appendChild(frag);
+        if ($("autoScroll").checked) box.scrollTop = box.scrollHeight;
+      }
+
+      function addLogLine(raw) {
+        const entry = classify(raw);
+        logLines.push(entry);
+        const box = $("logBox");
+        if (logLines.length > MAX_LOG) logLines.shift();
+        if (passes(entry)) {
+          box.appendChild(buildLine(entry));
+          while (box.childElementCount > MAX_LOG)
+            box.removeChild(box.firstChild);
+          if ($("autoScroll").checked) box.scrollTop = box.scrollHeight;
+        }
+      }
+
+      function setLogStatus(text) {
+        $("logStatus").textContent = text;
+      }
+
+      function disconnectLogs() {
+        if (logSource) {
+          logSource.close();
+          logSource = null;
+        }
+      }
+
+      function connectLogs() {
+        disconnectLogs();
+        const server = currentServer();
+        if (!server) return;
+        setLogStatus("Connecting…");
+        const es = new EventSource(`/api/logs/${encodeURIComponent(server)}`);
+        logSource = es;
+
+        es.onopen = () => {
+          // the server re-sends the recent history on every (re)connect
+          logLines = [];
+          prevBase = null;
+          renderLogs();
+          setLogStatus("Live");
+        };
+        es.onmessage = (e) => addLogLine(JSON.parse(e.data));
+        es.addEventListener("ended", () => {
+          es.close();
+          if (logSource === es) logSource = null;
+          setLogStatus(
+            "Server is stopped, so the live feed is paused. Press Reconnect after starting it.",
+          );
+        });
+        es.addEventListener("failed", (e) => {
+          es.close();
+          if (logSource === es) logSource = null;
+          setLogStatus(`Could not read logs: ${JSON.parse(e.data)}`);
+        });
+        es.onerror = () => {
+          if (es.readyState === EventSource.CONNECTING)
+            setLogStatus("Reconnecting…");
+        };
+      }
+
+      function setLogMode(mode) {
+        logMode = mode;
+        for (const [id, m] of [
+          ["viewSimple", "simple"],
+          ["viewRaw", "raw"],
+        ]) {
+          $(id).className =
+            "px-3 py-1.5 " +
+            (m === mode
+              ? "bg-green-600 text-white"
+              : "bg-gray-900 text-gray-300 hover:bg-gray-700");
+        }
+        renderLogs();
+      }
+      $("viewSimple").addEventListener("click", () => setLogMode("simple"));
+      $("viewRaw").addEventListener("click", () => setLogMode("raw"));
+      $("logSearch").addEventListener("input", renderLogs);
+      $("logClear").addEventListener("click", () => {
+        logLines = [];
+        renderLogs();
+      });
+      $("logReconnect").addEventListener("click", connectLogs);
+
+      /* ---------------- Denizen scripts ---------------- */
+      let currentFile = null;
+      let dirty = false;
+
+      function confirmDiscard() {
+        if (!dirty) return true;
+        return confirm(
+          "You have unsaved changes to this script. Discard them?",
+        );
+      }
+      window.addEventListener("beforeunload", (e) => {
+        if (dirty) {
+          e.preventDefault();
+          e.returnValue = "";
+        }
+      });
+
+      function updateEditorUI() {
+        const open = currentFile !== null;
+        $("scriptEditor").disabled = !open;
+        $("saveScriptBtn").disabled = !open || !dirty;
+        $("deleteScriptBtn").disabled = !open;
+        $("editorName").textContent = open
+          ? currentFile + (dirty ? "  (unsaved changes)" : "")
+          : "No script open";
+      }
+
+      function resetEditor() {
+        currentFile = null;
+        dirty = false;
+        $("scriptEditor").value = "";
+        updateEditorUI();
+      }
+
+      const scriptUrl = (server, file) =>
+        `/api/scripts/${encodeURIComponent(server)}/file?path=${encodeURIComponent(file)}`;
+
+      async function loadScripts() {
+        const server = currentServer();
+        const list = $("scriptList");
+        const notice = $("scriptsNotice");
+        list.textContent = "";
+        notice.classList.add("hidden");
+        if (!server) return;
+
+        try {
+          const files = await apiJson(
+            `/api/scripts/${encodeURIComponent(server)}`,
+          );
+          if (files.length === 0) {
+            const p = document.createElement("div");
+            p.className = "p-3 text-gray-500";
+            p.textContent = "No scripts yet. Press “New script”.";
+            list.appendChild(p);
+          }
+          for (const f of files) {
+            const b = document.createElement("button");
+            b.className =
+              "block w-full text-left px-2 py-1.5 rounded font-mono text-xs truncate hover:bg-gray-700 " +
+              (f.path === currentFile
+                ? "bg-gray-700 text-green-400"
+                : "text-gray-300");
+            b.textContent = f.path;
+            b.title = `${f.path} (${fmtBytes(f.size)})`;
+            b.addEventListener("click", () => openScript(f.path));
+            list.appendChild(b);
+          }
+        } catch (err) {
+          notice.textContent = err.message;
+          notice.classList.remove("hidden");
+        }
+      }
+
+      async function openScript(file) {
+        if (file === currentFile) return;
+        if (!confirmDiscard()) return;
+        try {
+          const text = await api(scriptUrl(currentServer(), file));
+          $("scriptEditor").value = text;
+          currentFile = file;
+          dirty = false;
+          updateEditorUI();
+          loadScripts();
+        } catch (err) {
+          setStatus(err.message);
+        }
+      }
+
+      async function saveScript() {
+        if (!currentFile) return;
+        try {
+          setStatus(
+            await api(scriptUrl(currentServer(), currentFile), {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ content: $("scriptEditor").value }),
+            }),
+          );
+          dirty = false;
+          updateEditorUI();
+        } catch (err) {
+          setStatus(err.message);
+        }
+      }
+
+      async function newScript() {
+        const server = currentServer();
+        if (!server) return alert("Select a server first!");
+        if (!confirmDiscard()) return;
+
+        let name = prompt(
+          "New script name (for example: welcome, or npcs/guard):",
+        );
+        if (!name) return;
+        name =
+          name
+            .trim()
+            .replace(/\\/g, "/")
+            .replace(/^\/+/, "")
+            .replace(/\.dsc$/i, "") + ".dsc";
+        const parts = name.split("/");
+        if (
+          !/^[a-zA-Z0-9 _.\-\/]+$/.test(name) ||
+          parts.some((p) => p === "" || p.startsWith("."))
+        ) {
+          return alert(
+            "Use only letters, numbers, spaces, _ - . and / for folders.",
+          );
+        }
+
+        const base =
+          parts[parts.length - 1]
+            .replace(/\.dsc$/, "")
+            .toLowerCase()
+            .replace(/[^a-z0-9_]+/g, "_") || "my_script";
+        const template =
+          `${base}:\n` +
+          `    type: world\n` +
+          `    events:\n` +
+          `        after player joins:\n` +
+          `        - narrate "Hello, <player.name>!"\n`;
+
+        try {
+          await api(`/api/scripts/${encodeURIComponent(server)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: name, content: template }),
+          });
+          currentFile = null;
+          dirty = false;
+          await openScript(name);
+        } catch (err) {
+          setStatus(err.message);
+        }
+      }
+
+      async function deleteScript() {
+        if (!currentFile) return;
+        if (!confirm(`Delete ${currentFile}? This cannot be undone.`)) return;
+        try {
+          setStatus(
+            await api(scriptUrl(currentServer(), currentFile), {
+              method: "DELETE",
+            }),
+          );
+          resetEditor();
+          loadScripts();
+        } catch (err) {
+          setStatus(err.message);
+        }
+      }
+
+      $("newScriptBtn").addEventListener("click", newScript);
+      $("refreshScriptsBtn").addEventListener("click", loadScripts);
+      $("saveScriptBtn").addEventListener("click", saveScript);
+      $("deleteScriptBtn").addEventListener("click", deleteScript);
+
+      const editor = $("scriptEditor");
+      editor.addEventListener("input", () => {
+        dirty = true;
+        updateEditorUI();
+      });
+      editor.addEventListener("keydown", (e) => {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          const { selectionStart: s, selectionEnd: en, value } = editor;
+          editor.value = value.slice(0, s) + "    " + value.slice(en);
+          editor.selectionStart = editor.selectionEnd = s + 4;
+          dirty = true;
+          updateEditorUI();
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          saveScript();
+        }
+      });
+
+      /* ---------------- Init ---------------- */
+      setLogMode("simple");
+      showTab("world");
+      loadServers().catch((err) => setStatus(err.message));
     </script>
   </body>
 </html>
