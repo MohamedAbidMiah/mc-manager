@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/MohamedAbidMiah/mc-manager/compare/v1.1.1...v1.2.0) (2026-12-03)
+
+
+### Features
+
+* Login, Sessions, Status bar, Console, Uploads, No double uploads, Script editorr and allow for depth upload ([c0524e3](https://github.com/MohamedAbidMiah/mc-manager/commit/c0524e39f4b84562bc0edb8385da6297fe3309a5))
+
 ## [1.1.1](https://github.com/MohamedAbidMiah/mc-manager/compare/v1.1.0...v1.1.1) (2026-12-03)
 
 
