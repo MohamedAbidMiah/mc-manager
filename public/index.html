@@ -49,6 +49,7 @@
       <nav class="tabs" role="tablist">
         <button class="tab" data-tab="world" role="tab">World</button>
         <button class="tab" data-tab="console" role="tab">Console</button>
+        <button class="tab" data-tab="players" role="tab">Players</button>
         <button class="tab" data-tab="scripts" role="tab">
           Denizen Scripts
         </button>
@@ -58,6 +59,10 @@
       <section id="tab-world">
         <div class="card">
           <h2>Download world</h2>
+          <label class="check mb"
+            ><input type="checkbox" id="saveFirst" checked /> Save the world
+            first (recommended while the server is running)</label
+          >
           <button id="downloadBtn" class="btn btn-green btn-block">
             Download selected world (.zip)
           </button>
@@ -116,6 +121,7 @@
             >
             <button id="logClear" class="btn btn-sm">Clear</button>
             <button id="logReconnect" class="btn btn-sm">Reconnect</button>
+            <button id="logDownload" class="btn btn-sm">Download log</button>
           </div>
           <div id="logStatus" class="muted small mb"></div>
           <div class="logwrap">
@@ -151,7 +157,7 @@
             <option value="pardon "></option>
             <option value="time set day"></option>
             <option value="time set night"></option>
-            <option value="weather clear"></option>
+            <option value="weather world sun"></option>
             <option value="difficulty "></option>
             <option value="gamemode "></option>
             <option value="tp "></option>
@@ -165,6 +171,7 @@
               Whitelist
             </button>
             <button class="btn btn-sm" data-cmd="time set day">Day</button>
+            <button class="btn btn-sm" data-cmd="time set night">Night</button>
             <button class="btn btn-sm" data-cmd="weather world sun">
               Clear weather
             </button>
@@ -178,6 +185,136 @@
             browse earlier commands.
           </p>
         </div>
+      </section>
+
+      <!-- ============ PLAYERS ============ -->
+      <section id="tab-players" hidden>
+        <p id="playersNotice" class="muted mb" hidden></p>
+
+        <div class="card">
+          <div class="row between">
+            <h2>Online now</h2>
+            <button id="refreshPlayersBtn" class="btn btn-sm">Refresh</button>
+          </div>
+          <div id="onlineList" class="plist"></div>
+        </div>
+
+        <div class="card">
+          <h2>Announce &amp; whitelist switch</h2>
+          <form id="broadcastForm" class="pform">
+            <input
+              id="broadcastInput"
+              class="needs-run"
+              type="text"
+              placeholder="Message to everyone on the server…"
+              maxlength="200"
+              autocomplete="off"
+            />
+            <button class="btn btn-primary needs-run" type="submit">
+              Announce
+            </button>
+          </form>
+          <div class="quick">
+            <button class="btn btn-sm needs-run" data-pact="whitelist_on">
+              Whitelist ON
+            </button>
+            <button class="btn btn-sm needs-run" data-pact="whitelist_off">
+              Whitelist OFF
+            </button>
+            <button class="btn btn-sm needs-run" data-pact="whitelist_reload">
+              Reload whitelist from file
+            </button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Whitelist <span id="wlCount" class="badge"></span></h2>
+          <form id="wlForm" class="pform">
+            <input
+              id="wlName"
+              class="needs-run"
+              type="text"
+              placeholder="Player name"
+              maxlength="20"
+              autocomplete="off"
+            />
+            <button class="btn btn-green needs-run" type="submit">
+              Add to whitelist
+            </button>
+          </form>
+          <div id="wlList" class="plist"></div>
+        </div>
+
+        <div class="card">
+          <h2>Operators <span id="opCount" class="badge"></span></h2>
+          <form id="opForm" class="pform">
+            <input
+              id="opName"
+              class="needs-run"
+              type="text"
+              placeholder="Player name"
+              maxlength="20"
+              autocomplete="off"
+            />
+            <button class="btn btn-green needs-run" type="submit">
+              Make operator
+            </button>
+          </form>
+          <div id="opList" class="plist"></div>
+        </div>
+
+        <div class="card">
+          <h2>Banned players <span id="banCount" class="badge"></span></h2>
+          <form id="banForm" class="pform">
+            <input
+              id="banName"
+              class="needs-run"
+              type="text"
+              placeholder="Player name"
+              maxlength="20"
+              autocomplete="off"
+            />
+            <input
+              id="banReason"
+              class="needs-run"
+              type="text"
+              placeholder="Reason (optional)"
+              maxlength="200"
+              autocomplete="off"
+            />
+            <button class="btn btn-red needs-run" type="submit">Ban</button>
+          </form>
+          <div id="banList" class="plist"></div>
+        </div>
+
+        <div class="card">
+          <h2>Banned IPs <span id="ipCount" class="badge"></span></h2>
+          <form id="ipForm" class="pform">
+            <input
+              id="ipAddr"
+              class="needs-run"
+              type="text"
+              placeholder="IP address"
+              maxlength="45"
+              autocomplete="off"
+            />
+            <input
+              id="ipReason"
+              class="needs-run"
+              type="text"
+              placeholder="Reason (optional)"
+              maxlength="200"
+              autocomplete="off"
+            />
+            <button class="btn btn-red needs-run" type="submit">Ban IP</button>
+          </form>
+          <div id="ipList" class="plist"></div>
+        </div>
+
+        <p id="playersHint" class="muted small" hidden>
+          The server is stopped. You can still remove entries, but adding,
+          kicking and banning need it running.
+        </p>
       </section>
 
       <!-- ============ SCRIPTS ============ -->

@@ -3,6 +3,7 @@ import express from "express";
 import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -401,31 +402,64 @@ app.get("/api/servers", (req, res) => {
 });
 
 const PLAYER_TTL_MS = 20000;
-const playerCache = new Map(); // server -> { t, value }
+const playerCache = new Map(); // server -> { t, value, error }
+const listCommand = new Map(); // server -> which list command worked last
+
+// Understands the vanilla reply ("There are 1 of a max of 20 players online: Steve")
+// and plugin variants (EssentialsX: "There are 1 out of a maximum of 20 players
+// online." then one "Group: name, name" line per group; rank tags like "[VIP] Steve").
+const parseList = (out) => {
+  const m = out.match(/(\d+)\D{1,40}?(\d+)\s+players?\s+online/i);
+  if (!m) return null;
+  const rest = out.slice(m.index + m[0].length);
+  const names = rest
+    .split(/[\n,]/)
+    .map((s) =>
+      s
+        .replace(/^[\s:.]+/, "")
+        .replace(/^[^:,\n]{1,32}:\s*/, "") // "Default: Steve" -> "Steve"
+        .replace(/^\[[^\]]*\]\s*/, "") // "[VIP] Steve" / "[AFK] Steve" -> "Steve"
+        .replace(/^~/, "") // EssentialsX nickname marker
+        .trim(),
+    )
+    .filter((s) => /^[A-Za-z0-9_.]{1,20}$/.test(s));
+  return { online: Number(m[1]), max: Number(m[2]), names };
+};
 
 const readPlayers = async (serverName, containerName) => {
   const cached = playerCache.get(serverName);
   if (cached && Date.now() - cached.t < PLAYER_TTL_MS) return cached.value;
   let value = null;
-  try {
-    const out = stripMc(await rcon(containerName, "list", 5000));
-    const m = out.match(
-      /There are (\d+)(?: of a max of |\/)(\d+) players online:?\s*([\s\S]*)$/i,
-    );
-    if (m) {
-      value = {
-        online: Number(m[1]),
-        max: Number(m[2]),
-        names: m[3]
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
-      };
+  let error = null;
+
+  // Plugins like EssentialsX replace "list" with their own format. Paper still offers the
+  // plain vanilla command as "minecraft:list", so try that first, then plain "list"
+  // (which is what non-Paper servers have). The one that worked last time goes first.
+  const first = listCommand.get(serverName) || "minecraft:list";
+  const order =
+    first === "list" ? ["list", "minecraft:list"] : ["minecraft:list", "list"];
+  const replies = [];
+  let rconErr = null;
+  for (const cmd of order) {
+    try {
+      const out = stripMc(await rcon(containerName, cmd, 5000)).trim();
+      value = parseList(out);
+      if (value) {
+        listCommand.set(serverName, cmd);
+        break;
+      }
+      replies.push(out);
+    } catch (err) {
+      rconErr = err; // RCON not reachable (starting, or not an itzg image)
+      break; // the other command would fail the same way
     }
-  } catch {
-    // RCON not reachable (still starting, or not an itzg image)
   }
-  playerCache.set(serverName, { t: Date.now(), value });
+  if (!value) {
+    error = rconErr
+      ? rconProblem(rconErr).error
+      : `Unexpected reply to the list command: ${replies.join(" | ").replace(/\s+/g, " ").slice(0, 200) || "(empty)"}`;
+  }
+  playerCache.set(serverName, { t: Date.now(), value, error });
   return value;
 };
 
@@ -512,7 +546,14 @@ app.post("/api/console/:server", validateServer, async (req, res) => {
   audit(req, "console_command", { server: req.params.server, command });
 
   try {
-    const output = stripMc(await rcon(containerName, command)).trim();
+    // saving a big world can take a while, so save-all gets a longer limit
+    const output = stripMc(
+      await rcon(
+        containerName,
+        command,
+        /^save-all/i.test(command) ? 90000 : 15000,
+      ),
+    ).trim();
     res.json({ output });
   } catch (err) {
     const msg = err.message || "";
@@ -1014,6 +1055,289 @@ app.post("/api/upload/:server/:uploadId/finish", validateServer, (req, res) => {
     .finally(() => busy.delete(up.server));
 
   res.status(202).json({ jobId: up.id });
+});
+
+// =====================================================================
+// PLAYERS: online list, whitelist, ops, bans, kick and a few shortcuts.
+// Uses console commands while the server runs. Removals (un-whitelist, deop,
+// pardon) fall back to editing the JSON files when the server is stopped.
+// =====================================================================
+const PLAYER_NAME_RE = /^[A-Za-z0-9_.]{1,20}$/;
+const GAMEMODES = new Set(["survival", "creative", "adventure", "spectator"]);
+
+const cleanText = (s, max = 200) =>
+  typeof s === "string"
+    ? s
+        .replace(/[\r\n\t]+/g, " ")
+        .trim()
+        .slice(0, max)
+    : "";
+const str = (v) => (typeof v === "string" ? v : "");
+
+const dataFile = (server, file) => path.join(BASE_DATA_DIR, server, file);
+
+const readJsonList = async (server, file) => {
+  try {
+    const data = JSON.parse(
+      await fs.promises.readFile(dataFile(server, file), "utf8"),
+    );
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return []; // missing or unreadable file = empty list
+  }
+};
+
+const isContainerRunning = async (containerName) => {
+  try {
+    const out = await dockerCmd(
+      ["inspect", "-f", "{{.State.Running}}", containerName],
+      {
+        timeout: 8000,
+      },
+    );
+    return out.trim() === "true";
+  } catch (err) {
+    if (/no such/i.test(err.message)) return false; // container doesn't exist
+    throw err; // docker itself is unavailable: don't guess
+  }
+};
+
+const rconProblem = (err) => {
+  const msg = err.message || "";
+  if (/is not running/i.test(msg))
+    return { status: 409, error: "The server isn't running." };
+  if (/executable file not found|not found in \$PATH/i.test(msg)) {
+    return {
+      status: 501,
+      error:
+        "rcon-cli isn't available in this container (needs an itzg/minecraft-server image).",
+    };
+  }
+  if (/refused|connect|timed out|EOF/i.test(msg)) {
+    return {
+      status: 503,
+      error:
+        "The server isn't accepting console commands yet. If it just started, wait a moment.",
+    };
+  }
+  return { status: 500, error: msg || "Command failed." };
+};
+
+app.get("/api/players/:server", validateServer, async (req, res) => {
+  const server = req.params.server;
+  const { containerName } = getServerConfig(server);
+
+  let running;
+  try {
+    running = await isContainerRunning(containerName);
+  } catch (err) {
+    return res
+      .status(500)
+      .json({ error: `Could not check the server: ${err.message}` });
+  }
+
+  let online = null;
+  let onlineError = null;
+  if (running) {
+    playerCache.delete(server); // always fresh for this page
+    const p = await readPlayers(server, containerName);
+    online = p ? p.names : null;
+    if (!p) onlineError = playerCache.get(server)?.error || null;
+  }
+
+  const [wl, ops, bans, ipBans] = await Promise.all([
+    readJsonList(server, "whitelist.json"),
+    readJsonList(server, "ops.json"),
+    readJsonList(server, "banned-players.json"),
+    readJsonList(server, "banned-ips.json"),
+  ]);
+
+  res.json({
+    running,
+    online,
+    onlineError,
+    whitelist: wl
+      .filter((e) => str(e?.name))
+      .map((e) => ({ name: e.name, uuid: str(e.uuid) })),
+    ops: ops
+      .filter((e) => str(e?.name))
+      .map((e) => ({
+        name: e.name,
+        uuid: str(e.uuid),
+        level: Number(e.level) || null,
+      })),
+    bans: bans
+      .filter((e) => str(e?.name))
+      .map((e) => ({
+        name: e.name,
+        reason: str(e.reason),
+        source: str(e.source),
+        created: str(e.created),
+        expires: str(e.expires),
+      })),
+    ipBans: ipBans
+      .filter((e) => str(e?.ip))
+      .map((e) => ({
+        ip: e.ip,
+        reason: str(e.reason),
+        source: str(e.source),
+        created: str(e.created),
+        expires: str(e.expires),
+      })),
+  });
+});
+
+// arg: which request field is required. online: needs the server running.
+// file: [json file, key] used to do the removal when the server is stopped.
+const withReason = (cmd, a) => (a.reason ? `${cmd} ${a.reason}` : cmd);
+const PLAYER_ACTIONS = {
+  whitelist_add: {
+    arg: "name",
+    online: true,
+    cmd: (a) => `whitelist add ${a.name}`,
+  },
+  whitelist_remove: {
+    arg: "name",
+    file: ["whitelist.json", "name"],
+    cmd: (a) => `whitelist remove ${a.name}`,
+  },
+  whitelist_on: { online: true, cmd: () => "whitelist on" },
+  whitelist_off: { online: true, cmd: () => "whitelist off" },
+  whitelist_reload: { online: true, cmd: () => "whitelist reload" },
+  op: { arg: "name", online: true, cmd: (a) => `op ${a.name}` },
+  deop: {
+    arg: "name",
+    file: ["ops.json", "name"],
+    cmd: (a) => `deop ${a.name}`,
+  },
+  kick: {
+    arg: "name",
+    online: true,
+    cmd: (a) => withReason(`kick ${a.name}`, a),
+  },
+  ban: {
+    arg: "name",
+    online: true,
+    cmd: (a) => withReason(`ban ${a.name}`, a),
+  },
+  pardon: {
+    arg: "name",
+    file: ["banned-players.json", "name"],
+    cmd: (a) => `pardon ${a.name}`,
+  },
+  ban_ip: {
+    arg: "ip",
+    online: true,
+    cmd: (a) => withReason(`ban-ip ${a.ip}`, a),
+  },
+  pardon_ip: {
+    arg: "ip",
+    file: ["banned-ips.json", "ip"],
+    cmd: (a) => `pardon-ip ${a.ip}`,
+  },
+  gamemode: {
+    arg: "name",
+    online: true,
+    cmd: (a) => `gamemode ${a.mode} ${a.name}`,
+  },
+  broadcast: { arg: "message", online: true, cmd: (a) => `say ${a.message}` },
+};
+
+app.post("/api/players/:server/action", validateServer, async (req, res) => {
+  const server = req.params.server;
+  const { containerName } = getServerConfig(server);
+  const body = req.body || {};
+
+  if (!Object.prototype.hasOwnProperty.call(PLAYER_ACTIONS, body.action)) {
+    return res.status(400).json({ error: "Unknown action." });
+  }
+  const spec = PLAYER_ACTIONS[body.action];
+  const fail = (status, error) => res.status(status).json({ error });
+
+  const a = { reason: cleanText(body.reason) };
+  if (spec.arg === "name") {
+    a.name = cleanText(body.name, 40);
+    if (!PLAYER_NAME_RE.test(a.name)) {
+      return fail(
+        400,
+        "Enter a valid player name (letters, numbers, _ and . only, up to 20 characters).",
+      );
+    }
+  } else if (spec.arg === "ip") {
+    a.ip = cleanText(body.ip, 45);
+    if (!net.isIP(a.ip)) return fail(400, "Enter a valid IP address.");
+  } else if (spec.arg === "message") {
+    a.message = cleanText(body.message);
+    if (!a.message) return fail(400, "Type a message first.");
+  }
+  if (body.action === "gamemode") {
+    a.mode = body.mode;
+    if (!GAMEMODES.has(a.mode)) return fail(400, "Invalid game mode.");
+  }
+
+  if (busy.has(server)) {
+    return fail(
+      409,
+      "This server is busy with a world upload. Try again when it finishes.",
+    );
+  }
+
+  let running;
+  try {
+    running = await isContainerRunning(containerName);
+  } catch (err) {
+    return fail(500, `Could not check the server: ${err.message}`);
+  }
+
+  audit(req, `player_${body.action}`, {
+    server,
+    name: a.name,
+    ip: a.ip,
+    reason: a.reason || undefined,
+    message: a.message,
+  });
+
+  if (running) {
+    try {
+      const output = stripMc(await rcon(containerName, spec.cmd(a))).trim();
+      await sleep(250); // let Minecraft write its JSON file before the page re-reads it
+      return res.json({ output: output || "Done.", via: "console" });
+    } catch (err) {
+      const p = rconProblem(err);
+      return fail(p.status, p.error);
+    }
+  }
+
+  if (!spec.file) {
+    return fail(
+      409,
+      "The server is stopped. Start it first: this action needs it running.",
+    );
+  }
+
+  // server stopped: edit the JSON file directly
+  const [file, key] = spec.file;
+  const list = await readJsonList(server, file);
+  const target = String(a[spec.arg]).toLowerCase();
+  const next = list.filter(
+    (e) => String(e?.[key] ?? "").toLowerCase() !== target,
+  );
+  if (next.length === list.length)
+    return fail(404, "That entry isn't on the list.");
+  try {
+    await fs.promises.writeFile(
+      dataFile(server, file),
+      JSON.stringify(next, null, 2) + "\n",
+      "utf8",
+    );
+  } catch (err) {
+    return fail(500, `Could not write ${file}: ${err.message}`);
+  }
+  res.json({
+    output:
+      "Removed (the server was stopped, so the file was edited directly).",
+    via: "file",
+  });
 });
 
 // =====================================================================
