@@ -28,5 +28,4 @@ jobs:
 
             cd "$HOME/Apathy-RP"
 
-            docker compose down
-            docker compose up -d
+            docker compose up -d --pull always
