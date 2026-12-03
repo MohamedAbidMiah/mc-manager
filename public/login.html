@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sign in · Apathy Server Manager</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <form id="loginForm" class="card login-box" autocomplete="on">
+        <h1>Apathy Server Manager</h1>
+        <div class="field">
+          <label class="lbl" for="username">Username</label>
+          <input
+            id="username"
+            name="username"
+            type="text"
+            autocomplete="username"
+            required
+            autofocus
+          />
+        </div>
+        <div class="field">
+          <label class="lbl" for="password">Password</label>
+          <input
+            id="password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+        <div id="loginError" class="error-text" role="alert"></div>
+        <button id="loginBtn" class="btn btn-green btn-block" type="submit">
+          Sign in
+        </button>
+      </form>
+    </div>
+    <script src="/login.js"></script>
+  </body>
+</html>

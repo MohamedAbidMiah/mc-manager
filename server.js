@@ -1,6 +1,5 @@
 import { ZipArchive } from "archiver";
 import express from "express";
-import multer from "multer";
 import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -9,63 +8,253 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import unzipper from "unzipper";
 
-const app = express();
+// =====================================================================
+// CONFIG
+// =====================================================================
+const PORT = process.env.PORT || 3000;
+const BASE_DATA_DIR = "/data";
+const UPLOAD_DIR = path.resolve("uploads");
+const AUDIT_LOG = path.resolve(process.env.AUDIT_LOG || "audit.log");
 
-// multer streams uploads straight to disk and no `limits` are set,
-// so the upload size is only limited by free disk space (and any proxy in front).
-const upload = multer({ dest: "uploads/" });
-
-// Larger JSON limit so big Denizen scripts can be saved (default is only 100kb)
-app.use(express.json({ limit: "5mb" }));
-
-// --- PASSWORD PROTECTION MIDDLEWARE ---
 const MC_ADMIN_USER = process.env.MC_ADMIN_USER;
 const MC_ADMIN_PASSWORD = process.env.MC_ADMIN_PASSWORD;
 
+const CHUNK_SIZE = 8 * 1024 * 1024; // browser uploads the world in 8 MB pieces
+const SESSION_IDLE_MS = 4 * 60 * 60 * 1000; // sign out after 4h of inactivity
+const SESSION_MAX_MS = 24 * 60 * 60 * 1000; // ...and always after 24h
+const LOGIN_MAX_FAILS = 5; // failed logins allowed per IP...
+const LOGIN_WINDOW_MS = 15 * 60 * 1000; // ...within this window
+const LOGIN_LOCKOUT_MS = 15 * 60 * 1000; // then locked out for this long
+
+if (!MC_ADMIN_USER || !MC_ADMIN_PASSWORD) {
+  console.error(
+    "MC_ADMIN_USER and MC_ADMIN_PASSWORD must both be set. Refusing to start without a login.",
+  );
+  process.exit(1);
+}
+if (MC_ADMIN_PASSWORD.length < 10) {
+  console.warn(
+    "WARNING: MC_ADMIN_PASSWORD is shorter than 10 characters. Use a longer one.",
+  );
+}
+
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+// leftovers from an interrupted run can never be resumed (the registry is in memory)
+for (const f of fs.readdirSync(UPLOAD_DIR)) {
+  if (f.endsWith(".part")) fs.rmSync(path.join(UPLOAD_DIR, f), { force: true });
+}
+
+const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const app = express();
+app.disable("x-powered-by");
+// Behind a reverse proxy / tunnel set TRUST_PROXY=1 so login rate limiting sees real client IPs
+if (process.env.TRUST_PROXY) {
+  const tp = process.env.TRUST_PROXY;
+  app.set("trust proxy", /^\d+$/.test(tp) ? Number(tp) : tp);
+}
+
+// =====================================================================
+// SECURITY HEADERS
+// =====================================================================
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+      "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  );
+  if (req.path.startsWith("/api/")) res.setHeader("Cache-Control", "no-store");
+  next();
+});
+
+app.use(express.json({ limit: "5mb" }));
+
+// =====================================================================
+// AUDIT LOG (one JSON object per line)
+// =====================================================================
+const audit = (req, action, detail = {}) => {
+  const entry = {
+    t: new Date().toISOString(),
+    ip: req?.ip,
+    user: req?.session?.user,
+    action,
+    ...detail,
+  };
+  fs.appendFile(AUDIT_LOG, JSON.stringify(entry) + "\n", () => {});
+};
+
+// =====================================================================
+// AUTH: login page + session cookie, rate limiting, CSRF header
+// =====================================================================
 const safeEqual = (a, b) => {
   const ha = crypto.createHash("sha256").update(String(a)).digest();
   const hb = crypto.createHash("sha256").update(String(b)).digest();
   return crypto.timingSafeEqual(ha, hb);
 };
 
-const authMiddleware = (req, res, next) => {
-  const authHeader = req.headers.authorization;
+const COOKIE_NAME = "mc_session";
+const sessions = new Map(); // id -> { user, created, lastSeen }
 
-  if (!authHeader) {
-    res.setHeader("WWW-Authenticate", 'Basic realm="Minecraft World Manager"');
-    return res.status(401).send("Authentication required.");
-  }
-
-  try {
-    const decoded = Buffer.from(authHeader.split(" ")[1], "base64").toString();
-    const idx = decoded.indexOf(":");
-    const user = decoded.slice(0, idx);
-    const pass = decoded.slice(idx + 1);
-
-    if (
-      MC_ADMIN_USER &&
-      MC_ADMIN_PASSWORD &&
-      safeEqual(user, MC_ADMIN_USER) &&
-      safeEqual(pass, MC_ADMIN_PASSWORD)
-    ) {
-      return next();
+const parseCookies = (header = "") => {
+  const out = {};
+  for (const part of header.split(";")) {
+    const i = part.indexOf("=");
+    if (i < 0) continue;
+    try {
+      out[part.slice(0, i).trim()] = decodeURIComponent(
+        part.slice(i + 1).trim(),
+      );
+    } catch {
+      // ignore malformed cookie
     }
-  } catch (err) {
-    // malformed header fallback
   }
-
-  res.setHeader("WWW-Authenticate", 'Basic realm="Minecraft World Manager"');
-  res.status(401).send("Invalid username or password.");
+  return out;
 };
 
-// Protect ALL routes with the password
-app.use(authMiddleware);
+const setSessionCookie = (req, res, value, maxAgeSec) => {
+  res.setHeader(
+    "Set-Cookie",
+    `${COOKIE_NAME}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSec}${req.secure ? "; Secure" : ""}`,
+  );
+};
 
-// --- STATIC FRONTEND & API ROUTES ---
+const getSession = (req) => {
+  const id = parseCookies(req.headers.cookie)[COOKIE_NAME];
+  if (!id) return null;
+  const s = sessions.get(id);
+  if (!s) return null;
+  const now = Date.now();
+  if (now - s.created > SESSION_MAX_MS || now - s.lastSeen > SESSION_IDLE_MS) {
+    sessions.delete(id);
+    return null;
+  }
+  s.lastSeen = now;
+  return { id, user: s.user };
+};
+
+// failed login tracking per IP
+const loginAttempts = new Map(); // ip -> { fails, first, lockedUntil }
+const lockRemaining = (ip) => {
+  const a = loginAttempts.get(ip);
+  return a && a.lockedUntil > Date.now() ? a.lockedUntil - Date.now() : 0;
+};
+const recordFailure = (ip) => {
+  const now = Date.now();
+  let a = loginAttempts.get(ip);
+  if (!a || now - a.first > LOGIN_WINDOW_MS)
+    a = { fails: 0, first: now, lockedUntil: 0 };
+  a.fails++;
+  if (a.fails >= LOGIN_MAX_FAILS) a.lockedUntil = now + LOGIN_LOCKOUT_MS;
+  loginAttempts.set(ip, a);
+};
+
+setInterval(
+  () => {
+    const now = Date.now();
+    for (const [id, s] of sessions) {
+      if (
+        now - s.created > SESSION_MAX_MS ||
+        now - s.lastSeen > SESSION_IDLE_MS
+      )
+        sessions.delete(id);
+    }
+    for (const [ip, a] of loginAttempts) {
+      if (a.lockedUntil < now && now - a.first > LOGIN_WINDOW_MS)
+        loginAttempts.delete(ip);
+    }
+  },
+  10 * 60 * 1000,
+).unref();
+
+const PUBLIC_PATHS = new Set([
+  "/login.html",
+  "/login.js",
+  "/style.css",
+  "/api/login",
+]);
+
+app.use((req, res, next) => {
+  if (req.path === "/favicon.ico") return res.status(204).end();
+
+  // CSRF: browsers can't add custom headers cross-site without a CORS preflight,
+  // and we send no CORS headers, so requiring one blocks forged requests.
+  if (
+    !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
+    req.headers["x-requested-with"] !== "mc-manager"
+  ) {
+    return res.status(403).json({ error: "Missing request header." });
+  }
+
+  if (PUBLIC_PATHS.has(req.path)) return next();
+
+  const session = getSession(req);
+  if (session) {
+    req.session = session;
+    return next();
+  }
+  if (req.path.startsWith("/api/")) {
+    return res.status(401).json({ error: "Not signed in." });
+  }
+  res.redirect("/login.html");
+});
+
+app.post("/api/login", async (req, res) => {
+  const ip = req.ip;
+  const remaining = lockRemaining(ip);
+  if (remaining > 0) {
+    audit(req, "login_blocked", {
+      attempted: String(req.body?.username ?? "").slice(0, 64),
+    });
+    return res.status(429).json({
+      error: `Too many failed attempts. Try again in ${Math.ceil(remaining / 60000)} minute(s).`,
+    });
+  }
+
+  const username =
+    typeof req.body?.username === "string" ? req.body.username : "";
+  const password =
+    typeof req.body?.password === "string" ? req.body.password : "";
+  // evaluate both so timing doesn't reveal which one was wrong
+  const userOk = safeEqual(username, MC_ADMIN_USER);
+  const passOk = safeEqual(password, MC_ADMIN_PASSWORD);
+
+  if (userOk && passOk) {
+    loginAttempts.delete(ip);
+    const id = crypto.randomBytes(32).toString("hex");
+    const now = Date.now();
+    sessions.set(id, { user: username, created: now, lastSeen: now });
+    setSessionCookie(req, res, id, SESSION_MAX_MS / 1000);
+    audit(req, "login_ok", { user: username });
+    return res.json({ ok: true });
+  }
+
+  recordFailure(ip);
+  audit(req, "login_failed", { attempted: username.slice(0, 64) });
+  await sleep(400); // slows down guessing
+  res.status(401).json({ error: "Invalid username or password." });
+});
+
+app.post("/api/logout", (req, res) => {
+  if (req.session) sessions.delete(req.session.id);
+  setSessionCookie(req, res, "", 0);
+  audit(req, "logout");
+  res.json({ ok: true });
+});
+
+app.get("/api/me", (req, res) => res.json({ user: req.session.user }));
+
+// =====================================================================
+// STATIC FRONTEND (only reachable when signed in, except the login page)
+// =====================================================================
 app.use(express.static("public"));
 
-const BASE_DATA_DIR = "/data";
-
+// =====================================================================
+// HELPERS
+// =====================================================================
 // Only allow simple names, so nothing can escape /data or inject into commands
 const SERVER_NAME_RE = /^[a-zA-Z0-9_-]+$/;
 
@@ -86,17 +275,37 @@ const getServerConfig = (serverName) => ({
   containerName: `mc-${serverName}`,
 });
 
-const docker = (action, containerName) =>
+const dockerCmd = (args, { timeout = 0 } = {}) =>
   new Promise((resolve, reject) => {
-    execFile("docker", [action, containerName], (err, stdout, stderr) => {
-      if (err) return reject(new Error(stderr || err.message));
-      resolve(stdout);
-    });
+    execFile(
+      "docker",
+      args,
+      { timeout, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) return reject(new Error((stderr || err.message).trim()));
+        resolve(stdout);
+      },
+    );
   });
 
-// --- PROGRESS TRACKING (polled by the web page) ---
-// The browser generates a random id, passes it as ?id=... when it starts a
-// download/upload, then polls /api/progress/:id to draw the progress bar.
+// stop/restart get a 60s grace period so Minecraft can finish saving big worlds
+const docker = (action, containerName) =>
+  dockerCmd(
+    action === "stop" || action === "restart"
+      ? [action, "-t", "60", containerName]
+      : [action, containerName],
+  );
+
+// runs a console command inside the container (itzg images ship with rcon-cli)
+const rcon = (containerName, command, timeout = 15000) =>
+  dockerCmd(["exec", containerName, "rcon-cli", command], { timeout });
+
+const stripMc = (s) => s.replace(/§[0-9a-fk-or]/gi, "").replace(ANSI_RE, "");
+
+// servers currently busy with a world upload (blocks start/stop meanwhile)
+const busy = new Set();
+
+// ---- progress tracking (polled by the web page) ----
 const jobs = new Map();
 const JOB_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 
@@ -108,6 +317,7 @@ const createJob = (id) => {
     total: 0,
     done: false,
     error: null,
+    result: null,
   };
   if (typeof id === "string" && JOB_ID_RE.test(id)) {
     job.id = id;
@@ -134,7 +344,6 @@ app.get("/api/progress/:id", (req, res) => {
   res.json(jobs.get(req.params.id) || { stage: "unknown" });
 });
 
-// Sum of file sizes in a folder (sequential on purpose, to stay gentle on big worlds)
 const dirSize = async (dir) => {
   let bytes = 0;
   let files = 0;
@@ -149,7 +358,7 @@ const dirSize = async (dir) => {
           bytes += (await fs.promises.stat(p)).size;
           files++;
         } catch {
-          // file vanished while the server is running, ignore
+          // file vanished while the server is running
         }
       }
     }
@@ -158,7 +367,15 @@ const dirSize = async (dir) => {
   return { bytes, files };
 };
 
-// Passes data through unchanged while reporting how many bytes went by
+const freeBytes = async (dir) => {
+  try {
+    const s = await fs.promises.statfs(dir);
+    return Number(s.bavail) * Number(s.bsize);
+  } catch {
+    return null; // unknown, skip the check
+  }
+};
+
 const byteCounter = (onBytes) =>
   new Transform({
     transform(chunk, _enc, cb) {
@@ -167,7 +384,9 @@ const byteCounter = (onBytes) =>
     },
   });
 
-// 1. List available servers
+// =====================================================================
+// SERVERS, STATUS, START / STOP / RESTART
+// =====================================================================
 app.get("/api/servers", (req, res) => {
   try {
     if (!fs.existsSync(BASE_DATA_DIR)) return res.json([]);
@@ -181,14 +400,221 @@ app.get("/api/servers", (req, res) => {
   }
 });
 
-// 2. Download World (streamed, no size limit)
-// The zip is created with STORE (no compression): .mca files are already
-// compressed internally, and it makes the final size predictable so the
-// progress bar is accurate.
+const PLAYER_TTL_MS = 20000;
+const playerCache = new Map(); // server -> { t, value }
+
+const readPlayers = async (serverName, containerName) => {
+  const cached = playerCache.get(serverName);
+  if (cached && Date.now() - cached.t < PLAYER_TTL_MS) return cached.value;
+  let value = null;
+  try {
+    const out = stripMc(await rcon(containerName, "list", 5000));
+    const m = out.match(
+      /There are (\d+)(?: of a max of |\/)(\d+) players online:?\s*([\s\S]*)$/i,
+    );
+    if (m) {
+      value = {
+        online: Number(m[1]),
+        max: Number(m[2]),
+        names: m[3]
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      };
+    }
+  } catch {
+    // RCON not reachable (still starting, or not an itzg image)
+  }
+  playerCache.set(serverName, { t: Date.now(), value });
+  return value;
+};
+
+app.get("/api/status/:server", validateServer, async (req, res) => {
+  const { containerName } = getServerConfig(req.params.server);
+
+  let st;
+  try {
+    st = JSON.parse(
+      await dockerCmd(["inspect", "-f", "{{json .State}}", containerName], {
+        timeout: 8000,
+      }),
+    );
+  } catch (err) {
+    return res.json({
+      state: "missing",
+      message: `Container ${containerName} not found.`,
+    });
+  }
+
+  const health = st.Health?.Status || null;
+  let state;
+  if (!st.Running) state = st.Status === "restarting" ? "starting" : "stopped";
+  else if (health === "starting") state = "starting";
+  else if (health === "unhealthy") state = "unhealthy";
+  else state = "running";
+
+  const out = { state, health };
+  if (st.Running) {
+    const started = Date.parse(st.StartedAt);
+    // send a duration, not a timestamp, so the browser's clock doesn't matter
+    out.uptimeMs = Number.isFinite(started)
+      ? Math.max(0, Date.now() - started)
+      : null;
+    if (state === "running" || state === "unhealthy") {
+      out.players = await readPlayers(req.params.server, containerName);
+    }
+  }
+  res.json(out);
+});
+
+app.post("/api/container/:server/:action", validateServer, async (req, res) => {
+  const { server, action } = req.params;
+  if (!["start", "stop", "restart"].includes(action)) {
+    return res.status(400).send("Invalid action.");
+  }
+  if (busy.has(server)) {
+    return res
+      .status(409)
+      .send(
+        "This server is busy with a world upload. Try again when it finishes.",
+      );
+  }
+
+  const { containerName } = getServerConfig(server);
+  audit(req, `container_${action}`, { server });
+
+  try {
+    await docker(action, containerName);
+    playerCache.delete(server);
+    const past = { start: "started", stop: "stopped", restart: "restarted" }[
+      action
+    ];
+    res.send(`Server ${server} ${past}.`);
+  } catch (err) {
+    res.status(500).send(`Failed to ${action} server: ${err.message}`);
+  }
+});
+
+// =====================================================================
+// CONSOLE: run a command (via rcon-cli) and stream the log (docker logs)
+// =====================================================================
+app.post("/api/console/:server", validateServer, async (req, res) => {
+  const { containerName } = getServerConfig(req.params.server);
+  let command = typeof req.body?.command === "string" ? req.body.command : "";
+  command = command
+    .replace(/[\r\n]+/g, " ")
+    .trim()
+    .replace(/^\//, "");
+  if (!command) return res.status(400).json({ error: "Type a command first." });
+  if (command.length > 500)
+    return res.status(400).json({ error: "Command is too long." });
+
+  audit(req, "console_command", { server: req.params.server, command });
+
+  try {
+    const output = stripMc(await rcon(containerName, command)).trim();
+    res.json({ output });
+  } catch (err) {
+    const msg = err.message || "";
+    if (/is not running/i.test(msg)) {
+      return res.status(409).json({ error: "The server isn't running." });
+    }
+    if (/executable file not found|not found in \$PATH/i.test(msg)) {
+      return res.status(501).json({
+        error:
+          "rcon-cli isn't available in this container (the console needs an itzg/minecraft-server image).",
+      });
+    }
+    if (/refused|connect|timed out|EOF/i.test(msg)) {
+      return res.status(503).json({
+        error:
+          "The server isn't accepting console commands yet. If it just started, wait a moment.",
+      });
+    }
+    res.status(500).json({ error: msg || "Command failed." });
+  }
+});
+
+app.get("/api/logs/:server", validateServer, (req, res) => {
+  const { containerName } = getServerConfig(req.params.server);
+  const tail = Math.min(Math.max(parseInt(req.query.tail, 10) || 200, 0), 5000);
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+
+  let closed = false;
+  const send = (data, event) => {
+    if (closed) return;
+    res.write(
+      `${event ? `event: ${event}\n` : ""}data: ${JSON.stringify(data)}\n\n`,
+    );
+  };
+  const finish = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(heartbeat);
+    res.end();
+  };
+
+  const heartbeat = setInterval(() => {
+    if (!closed) res.write(": ping\n\n");
+  }, 20000);
+
+  const child = spawn("docker", [
+    "logs",
+    "--tail",
+    String(tail),
+    "--follow",
+    containerName,
+  ]);
+
+  const buffers = { out: "", err: "" };
+  const feed = (key) => (chunk) => {
+    buffers[key] += chunk;
+    const lines = buffers[key].split(/\r?\n/);
+    buffers[key] = lines.pop();
+    for (const line of lines) send(line.replace(ANSI_RE, ""));
+  };
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", feed("out"));
+  child.stderr.on("data", feed("err"));
+
+  child.on("error", (err) => {
+    send(err.message, "failed");
+    finish();
+  });
+
+  child.on("close", (code) => {
+    for (const key of ["out", "err"]) {
+      if (buffers[key]) send(buffers[key].replace(ANSI_RE, ""));
+    }
+    send({ code }, "ended");
+    finish();
+  });
+
+  res.on("close", () => {
+    closed = true;
+    clearInterval(heartbeat);
+    child.kill();
+  });
+});
+
+// =====================================================================
+// WORLD DOWNLOAD (streamed, with progress)
+// =====================================================================
+// STORE (no compression): .mca files are already compressed internally, and it
+// makes the final size predictable so the progress bar is accurate.
 app.get("/api/download/:server", validateServer, async (req, res) => {
   const { worldDir } = getServerConfig(req.params.server);
   if (!fs.existsSync(worldDir))
     return res.status(404).send("World directory not found.");
+
+  audit(req, "world_download", { server: req.params.server });
 
   const job = createJob(req.query.id);
   job.stage = "preparing";
@@ -198,7 +624,7 @@ app.get("/api/download/:server", validateServer, async (req, res) => {
     const { bytes, files } = await dirSize(worldDir);
     job.total = bytes + files * 170; // ~170 bytes of zip headers per file
   } catch {
-    job.total = 0; // progress bar falls back to "indeterminate"
+    job.total = 0;
   }
 
   if (res.destroyed) return failJob(job, "Download was cancelled.");
@@ -244,198 +670,356 @@ app.get("/api/download/:server", validateServer, async (req, res) => {
   archive.finalize();
 });
 
-// 3. Upload World (streamed to disk, streamed extraction, no size limit)
-app.post(
-  "/api/upload/:server",
+// =====================================================================
+// WORLD UPLOAD: chunked + resumable, validated, processed in the background
+//   POST   /api/upload/:server/init              -> { uploadId, chunkSize }
+//   PUT    /api/upload/:server/:id?offset=N      -> one chunk (raw bytes)
+//   GET    /api/upload/:server/:id               -> { received, size } (for resuming)
+//   POST   /api/upload/:server/:id/finish        -> 202, then poll /api/progress/:id
+//   DELETE /api/upload/:server/:id               -> cancel
+// =====================================================================
+const uploads = new Map(); // id -> { id, server, name, size, received, file, touched, writing, processing }
+
+const UPLOAD_ID_RE = /^[a-f0-9]{32}$/;
+
+const getUpload = (req, res) => {
+  const { server, uploadId } = req.params;
+  const up = UPLOAD_ID_RE.test(uploadId) ? uploads.get(uploadId) : null;
+  if (!up || up.server !== server) {
+    res.status(404).json({ error: "Upload not found (it may have expired)." });
+    return null;
+  }
+  up.touched = Date.now();
+  return up;
+};
+
+const dropUpload = (up) => {
+  uploads.delete(up.id);
+  fs.rm(up.file, { force: true }, () => {});
+};
+
+// abandoned uploads are removed after 6 hours without activity
+setInterval(
+  () => {
+    const now = Date.now();
+    for (const up of uploads.values()) {
+      if (!up.processing && now - up.touched > 6 * 60 * 60 * 1000)
+        dropUpload(up);
+    }
+  },
+  10 * 60 * 1000,
+).unref();
+
+app.post("/api/upload/:server/init", validateServer, async (req, res) => {
+  const name = typeof req.body?.name === "string" ? req.body.name : "";
+  const size = Number(req.body?.size);
+  if (!/\.zip$/i.test(name))
+    return res.status(400).json({ error: "Please choose a .zip file." });
+  if (!Number.isSafeInteger(size) || size <= 0) {
+    return res.status(400).json({ error: "Invalid file size." });
+  }
+
+  const [freeUploads, freeData] = await Promise.all([
+    freeBytes(UPLOAD_DIR),
+    freeBytes(BASE_DATA_DIR),
+  ]);
+  const need = (n) => `${(n / 1024 ** 3).toFixed(1)} GB`;
+  if (freeUploads !== null && freeUploads < size * 1.05) {
+    return res.status(507).json({
+      error: `Not enough disk space for the upload (needs ${need(size)}, ${need(freeUploads)} free).`,
+    });
+  }
+  if (freeData !== null && freeData < size) {
+    return res.status(507).json({
+      error: `Not enough disk space in the data folder (${need(freeData)} free, the world needs at least ${need(size)}).`,
+    });
+  }
+
+  const id = crypto.randomBytes(16).toString("hex");
+  const file = path.join(UPLOAD_DIR, `${id}.part`);
+  await fs.promises.writeFile(file, "");
+  uploads.set(id, {
+    id,
+    server: req.params.server,
+    name,
+    size,
+    received: 0,
+    file,
+    touched: Date.now(),
+    writing: false,
+    processing: false,
+  });
+  audit(req, "upload_init", { server: req.params.server, name, size });
+  res.json({ uploadId: id, chunkSize: CHUNK_SIZE });
+});
+
+app.get("/api/upload/:server/:uploadId", validateServer, (req, res) => {
+  const up = getUpload(req, res);
+  if (!up) return;
+  res.json({ received: up.received, size: up.size, chunkSize: CHUNK_SIZE });
+});
+
+app.put(
+  "/api/upload/:server/:uploadId",
   validateServer,
-  upload.single("world"),
+  express.raw({ type: "application/octet-stream", limit: "32mb" }),
   async (req, res) => {
-    const serverName = req.params.server;
-    const { worldDir, backupDir, containerName } = getServerConfig(serverName);
-    const job = createJob(req.query.id);
+    const up = getUpload(req, res);
+    if (!up) return;
+    if (up.processing)
+      return res
+        .status(409)
+        .json({ error: "Upload already finished.", received: up.received });
 
-    if (!req.file) {
-      failJob(job, "No file uploaded.");
-      return res.status(400).send("No file uploaded.");
+    const offset = Number(req.query.offset);
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      return res.status(400).json({ error: "Invalid offset." });
     }
-    const zipPath = req.file.path;
+    // a retried chunk we already have: just report where we are
+    if (offset < up.received) return res.json({ received: up.received });
+    // a gap: tell the browser where to continue from
+    if (offset > up.received || up.writing) {
+      return res
+        .status(409)
+        .json({ error: "Out of order chunk.", received: up.received });
+    }
 
-    let hadBackup = false;
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.length === 0) {
+      return res.status(400).json({ error: "Empty chunk." });
+    }
+    if (up.received + buf.length > up.size) {
+      return res
+        .status(400)
+        .json({ error: "Chunk is larger than the announced file size." });
+    }
 
+    up.writing = true;
     try {
-      job.stage = "stopping";
-      job.label = "Stopping server…";
-      // Stop the server (ignore error if it's already stopped)
-      await docker("stop", containerName).catch(() => {});
-
-      // Keep the old world as a backup until extraction succeeds
-      if (fs.existsSync(backupDir)) {
-        fs.rmSync(backupDir, { recursive: true, force: true });
-      }
-      if (fs.existsSync(worldDir)) {
-        fs.renameSync(worldDir, backupDir);
-        hadBackup = true;
-      }
-
-      fs.mkdirSync(worldDir, { recursive: true });
-
-      job.stage = "extracting";
-      job.label = "Extracting world…";
-      job.current = 0;
-      job.total = req.file.size;
-
-      await pipeline(
-        fs.createReadStream(zipPath),
-        byteCounter((n) => {
-          job.current += n;
-        }),
-        unzipper.Extract({ path: worldDir }),
-      );
-
-      // Success: remove temp upload and old backup
-      fs.unlinkSync(zipPath);
-      if (hadBackup) {
-        fs.rmSync(backupDir, { recursive: true, force: true });
-      }
+      await fs.promises.appendFile(up.file, buf);
+      up.received += buf.length;
+      res.json({ received: up.received });
     } catch (err) {
-      console.error("Upload failed:", err);
-
-      // Roll back to the old world
-      try {
-        if (fs.existsSync(worldDir)) {
-          fs.rmSync(worldDir, { recursive: true, force: true });
-        }
-        if (hadBackup && fs.existsSync(backupDir)) {
-          fs.renameSync(backupDir, worldDir);
-        }
-        await docker("start", containerName).catch(() => {});
-      } catch (rollbackErr) {
-        console.error("Rollback failed:", rollbackErr);
-      }
-
-      if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
-      const msg =
-        "Failed to process the uploaded world zip. Old world restored.";
-      failJob(job, msg);
-      return res.status(500).send(msg);
+      console.error("Chunk write failed:", err);
+      res
+        .status(500)
+        .json({ error: `Could not write to disk: ${err.message}` });
+    } finally {
+      up.writing = false;
     }
-
-    // The new world is in place and the backup is gone, so a failure to start
-    // must NOT roll back (that would delete the freshly uploaded world).
-    try {
-      job.stage = "starting";
-      job.label = "Starting server…";
-      job.total = 0;
-      await docker("start", containerName);
-    } catch (err) {
-      console.error("Start after upload failed:", err);
-      const msg = `World uploaded, but the server failed to start: ${err.message}`;
-      failJob(job, msg);
-      return res.status(500).send(msg);
-    }
-
-    job.stage = "done";
-    job.label = "Done";
-    job.done = true;
-    retireJob(job);
-    res.send(`World uploaded and server ${serverName} restarted successfully!`);
   },
 );
 
-// 4. Start / Stop Container
-app.post("/api/container/:server/:action", validateServer, async (req, res) => {
-  const { server, action } = req.params;
-  if (action !== "start" && action !== "stop") {
-    return res.status(400).send("Invalid action.");
-  }
-
-  const { containerName } = getServerConfig(server);
-
-  try {
-    await docker(action, containerName);
-    res.send(`Container ${containerName} successfully ${action}ped.`);
-  } catch (err) {
-    res.status(500).send(`Failed to ${action} container: ${err.message}`);
-  }
+app.delete("/api/upload/:server/:uploadId", validateServer, (req, res) => {
+  const up = getUpload(req, res);
+  if (!up) return;
+  if (up.processing)
+    return res
+      .status(409)
+      .json({ error: "Too late, the world is already being installed." });
+  dropUpload(up);
+  audit(req, "upload_cancelled", { server: req.params.server });
+  res.json({ ok: true });
 });
 
-// 5. Live console logs (Server-Sent Events, backed by `docker logs --follow`)
-const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+class UserError extends Error {}
 
-app.get("/api/logs/:server", validateServer, (req, res) => {
-  const { containerName } = getServerConfig(req.params.server);
-  const tail = Math.min(Math.max(parseInt(req.query.tail, 10) || 200, 0), 5000);
-
-  res.writeHead(200, {
-    "Content-Type": "text/event-stream",
-    "Cache-Control": "no-cache, no-transform",
-    Connection: "keep-alive",
-    "X-Accel-Buffering": "no", // stop nginx from buffering the stream
-  });
-
-  let closed = false;
-  const send = (data, event) => {
-    if (closed) return;
-    res.write(
-      `${event ? `event: ${event}\n` : ""}data: ${JSON.stringify(data)}\n\n`,
+// Looks inside the zip (without extracting) and works out where the world lives.
+// Accepts level.dat at the root, or inside a single folder (stripped on extraction).
+const planExtraction = async (zipPath) => {
+  const directory = await unzipper.Open.file(zipPath);
+  const entries = directory.files
+    .map((file) => ({ file, rel: file.path.replace(/\\/g, "/") }))
+    .filter(
+      (e) => !e.rel.startsWith("__MACOSX/") && !e.rel.endsWith(".DS_Store"),
     );
-  };
-  const finish = () => {
-    if (closed) return;
-    closed = true;
-    clearInterval(heartbeat);
-    res.end();
-  };
 
-  // keeps proxies from closing an idle connection
-  const heartbeat = setInterval(() => {
-    if (!closed) res.write(": ping\n\n");
-  }, 20000);
+  // Find level.dat at any depth up to 4 folders (e.g. world/, name/world/,
+  // backup/name/world/). The shallowest one wins; on a tie, a folder named "world" wins.
+  const candidates = entries
+    .filter(
+      (e) => e.file.type !== "Directory" && /(^|\/)level\.dat$/.test(e.rel),
+    )
+    .map((e) => ({ prefix: e.rel.slice(0, e.rel.length - "level.dat".length) }))
+    .map((c) => ({
+      ...c,
+      depth: c.prefix ? c.prefix.split("/").length - 1 : 0,
+    }))
+    .filter((c) => c.depth <= 4);
 
-  const child = spawn("docker", [
-    "logs",
-    "--tail",
-    String(tail),
-    "--follow",
-    containerName,
-  ]);
-
-  // docker writes the container's stdout and stderr to our stdout and stderr
-  const buffers = { out: "", err: "" };
-  const feed = (key) => (chunk) => {
-    buffers[key] += chunk;
-    const lines = buffers[key].split(/\r?\n/);
-    buffers[key] = lines.pop();
-    for (const line of lines) send(line.replace(ANSI_RE, ""));
-  };
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", feed("out"));
-  child.stderr.on("data", feed("err"));
-
-  child.on("error", (err) => {
-    send(err.message, "failed");
-    finish();
-  });
-
-  // docker logs --follow exits when the container stops
-  child.on("close", (code) => {
-    for (const key of ["out", "err"]) {
-      if (buffers[key]) send(buffers[key].replace(ANSI_RE, ""));
+  if (candidates.length === 0) {
+    throw new UserError(
+      "This zip doesn't look like a Minecraft world (no level.dat found). Nothing was changed.",
+    );
+  }
+  const shallowest = Math.min(...candidates.map((c) => c.depth));
+  const best = candidates.filter((c) => c.depth === shallowest);
+  let prefix;
+  if (best.length === 1) {
+    prefix = best[0].prefix;
+  } else {
+    const named = best.filter((c) => /(^|\/)world\/$/.test(c.prefix));
+    if (named.length !== 1) {
+      throw new UserError(
+        `This zip contains ${best.length} worlds (${best.map((c) => c.prefix || "/").join(", ")}). ` +
+          "Zip just the one you want and try again. Nothing was changed.",
+      );
     }
-    send({ code }, "ended");
-    finish();
-  });
+    prefix = named[0].prefix;
+  }
 
-  res.on("close", () => {
-    closed = true;
-    clearInterval(heartbeat);
-    child.kill();
-  });
+  const items = [];
+  let totalBytes = 0;
+  for (const { file, rel } of entries) {
+    if (!rel.startsWith(prefix)) continue;
+    const sub = rel.slice(prefix.length);
+    if (!sub) continue;
+    items.push({ file, sub });
+    if (file.type !== "Directory") totalBytes += file.uncompressedSize || 0;
+  }
+  return { items, totalBytes, strippedFolder: prefix };
+};
+
+const extractWorld = async (plan, worldDir, job) => {
+  const root = path.resolve(worldDir);
+  job.total = plan.totalBytes;
+  job.current = 0;
+  for (const { file, sub } of plan.items) {
+    const dest = path.resolve(root, sub);
+    // never write outside the world folder ("zip slip")
+    if (dest !== root && !dest.startsWith(root + path.sep)) continue;
+    if (file.type === "Directory") {
+      await fs.promises.mkdir(dest, { recursive: true });
+      continue;
+    }
+    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+    await pipeline(
+      file.stream(),
+      byteCounter((n) => {
+        job.current += n;
+      }),
+      fs.createWriteStream(dest),
+    );
+  }
+};
+
+const processUpload = async (serverName, up, job, keepBackup) => {
+  const { worldDir, backupDir, containerName } = getServerConfig(serverName);
+  let hadBackup = false;
+
+  // 1. validate BEFORE touching the running server
+  job.stage = "validating";
+  job.label = "Checking the zip…";
+  let plan;
+  try {
+    plan = await planExtraction(up.file);
+  } catch (err) {
+    dropUpload(up);
+    return failJob(
+      job,
+      err instanceof UserError
+        ? err.message
+        : "Could not read the zip file. It may be corrupted.",
+    );
+  }
+
+  // 2. stop, back up, extract
+  try {
+    job.stage = "stopping";
+    job.label = "Stopping server…";
+    await docker("stop", containerName).catch(() => {});
+
+    if (fs.existsSync(backupDir)) {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    }
+    if (fs.existsSync(worldDir)) {
+      fs.renameSync(worldDir, backupDir);
+      hadBackup = true;
+    }
+    fs.mkdirSync(worldDir, { recursive: true });
+
+    job.stage = "extracting";
+    job.label = "Extracting world…";
+    await extractWorld(plan, worldDir, job);
+
+    dropUpload(up); // the temporary zip is no longer needed
+    if (hadBackup && !keepBackup) {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    console.error("Upload failed:", err);
+    try {
+      if (fs.existsSync(worldDir))
+        fs.rmSync(worldDir, { recursive: true, force: true });
+      if (hadBackup && fs.existsSync(backupDir))
+        fs.renameSync(backupDir, worldDir);
+      await docker("start", containerName).catch(() => {});
+    } catch (rollbackErr) {
+      console.error("Rollback failed:", rollbackErr);
+    }
+    dropUpload(up);
+    return failJob(
+      job,
+      "Failed to install the uploaded world. The old world was restored.",
+    );
+  }
+
+  // 3. start (a failure here must NOT roll back the freshly installed world)
+  try {
+    job.stage = "starting";
+    job.label = "Starting server…";
+    job.total = 0;
+    await docker("start", containerName);
+  } catch (err) {
+    console.error("Start after upload failed:", err);
+    return failJob(
+      job,
+      `World installed, but the server failed to start: ${err.message}`,
+    );
+  }
+
+  playerCache.delete(serverName);
+  job.stage = "done";
+  job.label = "Done";
+  job.result = `World installed and server ${serverName} restarted${keepBackup && hadBackup ? " (old world kept as world.bak)" : ""}.`;
+  job.done = true;
+  retireJob(job);
+};
+
+app.post("/api/upload/:server/:uploadId/finish", validateServer, (req, res) => {
+  const up = getUpload(req, res);
+  if (!up) return;
+  if (up.processing)
+    return res.status(409).json({ error: "Already being processed." });
+  if (up.received !== up.size) {
+    return res.status(400).json({
+      error: `Upload incomplete (${up.received} of ${up.size} bytes).`,
+    });
+  }
+  if (busy.has(up.server)) {
+    return res.status(409).json({ error: "This server is already busy." });
+  }
+
+  up.processing = true;
+  busy.add(up.server);
+  const job = createJob(up.id);
+  const keepBackup = req.body?.keepBackup === true;
+  audit(req, "upload_finish", { server: up.server, name: up.name, keepBackup });
+
+  processUpload(up.server, up, job, keepBackup)
+    .catch((err) => {
+      console.error("Unexpected upload error:", err);
+      failJob(job, "Unexpected error while installing the world.");
+    })
+    .finally(() => busy.delete(up.server));
+
+  res.status(202).json({ jobId: up.id });
 });
 
-// 6. Denizen scripts: list / read / create / save / delete
-// Everything is confined to <server>/plugins/Denizen/scripts and to *.dsc files.
+// =====================================================================
+// DENIZEN SCRIPTS: list / read / create / save / delete
+// Confined to <server>/plugins/Denizen/scripts and to *.dsc files.
+// =====================================================================
 const SCRIPT_SEGMENT_RE = /^[a-zA-Z0-9 _.-]+$/;
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 
@@ -459,7 +1043,6 @@ const requireDenizen = (req, res, next) => {
   next();
 };
 
-// Turns a user supplied relative path like "npcs/guard.dsc" into a safe absolute path
 const resolveScript = (serverName, rel) => {
   if (typeof rel !== "string" || rel.length === 0 || rel.length > 200)
     return null;
@@ -489,7 +1072,7 @@ app.get(
       try {
         entries = await fs.promises.readdir(dir, { withFileTypes: true });
       } catch {
-        return; // scripts folder doesn't exist yet
+        return;
       }
       for (const e of entries) {
         if (e.isDirectory()) {
@@ -524,8 +1107,9 @@ app.get(
       if (!st.isFile()) return res.status(404).send("Script not found.");
       if (st.size > MAX_SCRIPT_BYTES)
         return res.status(413).send("Script is too large to edit here.");
-      const text = await fs.promises.readFile(target.full, "utf8");
-      res.type("text/plain").send(text);
+      res
+        .type("text/plain")
+        .send(await fs.promises.readFile(target.full, "utf8"));
     } catch (err) {
       if (err.code === "ENOENT")
         return res.status(404).send("Script not found.");
@@ -534,7 +1118,6 @@ app.get(
   },
 );
 
-// Create a new script (fails if it already exists)
 app.post(
   "/api/scripts/:server",
   validateServer,
@@ -555,6 +1138,10 @@ app.post(
         encoding: "utf8",
         flag: "wx",
       });
+      audit(req, "script_create", {
+        server: req.params.server,
+        path: req.body.path,
+      });
       res.send("Script created.");
     } catch (err) {
       if (err.code === "EEXIST")
@@ -564,7 +1151,6 @@ app.post(
   },
 );
 
-// Save changes to an existing script
 app.put(
   "/api/scripts/:server/file",
   validateServer,
@@ -582,8 +1168,12 @@ app.put(
     try {
       const st = await fs.promises.lstat(target.full);
       if (!st.isFile()) return res.status(404).send("Script not found.");
-      // writes in place, so file ownership/permissions stay as they are
+      // written in place, so file ownership/permissions stay as they are
       await fs.promises.writeFile(target.full, content, "utf8");
+      audit(req, "script_save", {
+        server: req.params.server,
+        path: req.query.path,
+      });
       res.send("Script saved.");
     } catch (err) {
       if (err.code === "ENOENT")
@@ -605,14 +1195,17 @@ app.delete(
       const st = await fs.promises.lstat(target.full);
       if (!st.isFile()) return res.status(404).send("Script not found.");
       await fs.promises.unlink(target.full);
+      audit(req, "script_delete", {
+        server: req.params.server,
+        path: req.query.path,
+      });
 
-      // tidy up now-empty sub folders (never removes the scripts folder itself)
       let dir = path.dirname(target.full);
       while (dir !== target.root && dir.startsWith(target.root + path.sep)) {
         try {
           await fs.promises.rmdir(dir);
         } catch {
-          break; // not empty
+          break;
         }
         dir = path.dirname(dir);
       }
@@ -625,12 +1218,20 @@ app.delete(
   },
 );
 
-const PORT = process.env.PORT || 3000;
+// JSON error responses (bad JSON, oversized bodies, ...)
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.status || err.statusCode || 500;
+  res
+    .status(status)
+    .json({ error: status === 500 ? "Server error." : err.message });
+});
+
 const httpServer = app.listen(PORT, () => {
   console.log(`MC World Manager running on port ${PORT}`);
 });
 
-// Don't time out large uploads/downloads
+// Don't time out large downloads / slow uploads
 httpServer.requestTimeout = 0;
 httpServer.headersTimeout = 60000;
 httpServer.timeout = 0;
