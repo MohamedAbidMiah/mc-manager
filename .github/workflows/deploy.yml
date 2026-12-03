@@ -21,12 +21,12 @@ jobs:
           script: |
             set -e
 
-            cd /home/opc/mc-manager
+            cd /home/ubuntu/mc-manager
 
             git fetch origin main
             git reset --hard origin/main
 
-            cd /home/opc/mircs
+            cd /home/ubuntu/Apathy-RP
 
             docker compose down
             docker compose up -d
