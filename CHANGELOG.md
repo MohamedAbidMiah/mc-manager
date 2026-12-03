@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/MohamedAbidMiah/mc-manager/compare/v1.0.3...v1.1.0) (2026-12-03)
+
+
+### Features
+
+* view logs, modify denizen scripts and view mc logs ([a301620](https://github.com/MohamedAbidMiah/mc-manager/commit/a30162068228c49e0314670f5963b7e309a7ea0d))
+
 ## [1.0.3](https://github.com/MohamedAbidMiah/mc-manager/compare/v1.0.2...v1.0.3) (2026-10-10)
 
 
