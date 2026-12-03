@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/MohamedAbidMiah/mc-manager/compare/v1.2.0...v1.3.0) (2026-12-03)
+
+
+### Features
+
+* add player tab to manager op, whitelist, ban anc check whose online with gamemode change, op, whitelist, ban and kick. ([c52418a](https://github.com/MohamedAbidMiah/mc-manager/commit/c52418a3f7f8a91153a6a214480536c40f6c3e34))
+
 ## [1.2.0](https://github.com/MohamedAbidMiah/mc-manager/compare/v1.1.1...v1.2.0) (2026-12-03)
 
 
