@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/MohamedAbidMiah/mc-manager/compare/v1.1.0...v1.1.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* fix deploy and doesn't hardcode server user ([75f59d1](https://github.com/MohamedAbidMiah/mc-manager/commit/75f59d101497354d9bd569a8cdc28c5efa5054ad))
+
 ## [1.1.0](https://github.com/MohamedAbidMiah/mc-manager/compare/v1.0.3...v1.1.0) (2026-12-03)
 
 
